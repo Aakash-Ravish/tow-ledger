@@ -148,6 +148,11 @@
     display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; justify-content:space-between;
   }
 
+  /* Sign in */
+  .login-panel{ width:100%; max-width:380px; margin:12px auto; }
+  .login-error{ color:var(--danger); font-size:0.88rem; }
+  .account-bar{ display:flex; justify-content:flex-end; align-items:center; gap:12px; font-size:0.82rem; color:var(--ink-soft); }
+
   /* Forms */
   .forms-grid{ display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:start; }
   @media (max-width:700px){ .forms-grid{ grid-template-columns:1fr; } }
@@ -159,7 +164,7 @@
   .field{ display:flex; flex-direction:column; gap:5px; }
   .field label{ font-size:0.78rem; font-weight:600; color:var(--ink-soft); }
   .row2{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  input[type="date"], input[type="number"], input[type="text"], select, textarea{
+  input[type="date"], input[type="number"], input[type="text"], input[type="email"], input[type="password"], select, textarea{
     width:100%; padding:10px 11px; border-radius:8px; border:1px solid var(--line);
     background:var(--surface-2); color:var(--ink); font:inherit; font-size:0.95rem;
     min-height:44px;
@@ -266,6 +271,26 @@
     </dl>
   </header>
 
+  <form id="loginForm" class="panel login-panel" hidden>
+    <h2>Sign in</h2>
+    <div class="field">
+      <label for="loginEmail">Email</label>
+      <input type="email" id="loginEmail" autocomplete="username" required>
+    </div>
+    <div class="field">
+      <label for="loginPassword">Password</label>
+      <input type="password" id="loginPassword" autocomplete="current-password" required>
+    </div>
+    <p class="login-error" id="loginError" role="alert" hidden></p>
+    <button type="submit" class="btn btn-accent">Sign in</button>
+  </form>
+
+  <div id="appView" hidden>
+  <div class="account-bar" id="accountBar" hidden>
+    <span id="accountEmail"></span>
+    <button class="link-btn" id="signOutBtn" type="button">Sign out</button>
+  </div>
+
   <div class="tab-bar" role="tablist" aria-label="View">
     <button class="tab-btn" id="tabLedger" type="button" role="tab" aria-selected="true">Ledger</button>
     <button class="tab-btn" id="tabDashboard" type="button" role="tab" aria-selected="false">Dashboard</button>
@@ -276,11 +301,11 @@
 
   <nav class="week-nav">
     <button id="prevWeek" class="nav-btn" type="button" aria-label="Previous week">&#8249;</button>
-    <div class="week-label" id="weekLabel"><span class="tag">This week</span>14 Sep – 20 Sep</div>
+    <div class="week-label" id="weekLabel"></div>
     <button id="nextWeek" class="nav-btn" type="button" aria-label="Next week" disabled>&#8250;</button>
   </nav>
 
-  <section class="stats" id="stats" aria-label="Weekly summary"><div class="stat "><span class="label">Jobs done</span><span class="value num">2</span></div><div class="stat success"><span class="label">Revenue</span><span class="value num">$460.96</span></div><div class="stat "><span class="label">Km driven</span><span class="value num">117</span></div><div class="stat "><span class="label">Hours worked</span><span class="value num">7.5</span></div><div class="stat danger"><span class="label">Expenses</span><span class="value num">$0.00</span></div><div class="stat success"><span class="label">Net</span><span class="value num">$460.96</span></div></section>
+  <section class="stats" id="stats" aria-label="Weekly summary"></section>
 
   <div id="setupNotice" class="notice" hidden>
     <span>Not connected to a database yet — add your Supabase URL and key in the code to start saving real data.</span>
@@ -483,6 +508,8 @@
     <section class="stats" id="dayFilterStats" aria-label="Single day summary"></section>
   </section>
 
+  </div><!-- /appView -->
+
   <p class="foot-note">Weeks run Monday–Sunday. Rates shown are the ones baked into this calculator — edit the code to update them if they change.</p>
 </div>
 
@@ -491,8 +518,8 @@
   Get them from your Supabase project: Settings -> API.
   The anon key is DESIGNED to be public/embedded in client apps like this one —
   it is not a secret. Access to your data is controlled by the Row Level
-  Security policies you set on the jobs/expenses tables in Supabase, not by
-  hiding this key.
+  Security policies in supabase/access-rules.sql, not by hiding this key or by
+  the sign-in form on this page.
 -->
 <script>
   window.SUPABASE_URL = "https://bkwevhqnbjrpswifyzhl.supabase.co";
@@ -910,11 +937,14 @@
   // ---------- persistence (Supabase) ----------
   function loadData(){
     if (!sb){ showNotice("setupNotice", true); renderAll(); return; }
+    if (!currentUserId) return;
+    var userId = currentUserId;
     showNotice("loadingNotice", true);
     Promise.all([
       sb.from("jobs").select("*").order("date", { ascending:false }),
       sb.from("expenses").select("*").order("date", { ascending:false })
     ]).then(function(results){
+      if (userId !== currentUserId) return; // signed out or switched user while loading
       showNotice("loadingNotice", false);
       var jobsRes = results[0], expRes = results[1];
       if (jobsRes.error || expRes.error){
@@ -926,8 +956,70 @@
       state.expenses = expRes.data.map(mapExpenseFromDb);
       renderAll();
     }).catch(function(err){
+      if (userId !== currentUserId) return;
       showNotice("loadingNotice", false);
       showError(String(err && err.message || err));
+    });
+  }
+
+  // ---------- sign in ----------
+  // This only controls what the page shows. The database rules in
+  // supabase/access-rules.sql are what actually protect the records.
+  var currentUserId = null;
+  function showLoginError(message){
+    var el = document.getElementById("loginError");
+    el.textContent = message || "";
+    el.hidden = !message;
+  }
+  function applySession(session){
+    var user = session && session.user;
+    var userId = user ? user.id : null;
+    document.getElementById("loginForm").hidden = !!user;
+    document.getElementById("appView").hidden = !user;
+    document.getElementById("accountBar").hidden = !user;
+    document.getElementById("accountEmail").textContent = user ? user.email : "";
+    if (userId === currentUserId) return; // e.g. a token refresh
+    currentUserId = userId;
+    state.jobs = [];
+    state.expenses = [];
+    weekOffset = 0;
+    document.getElementById("jobForm").reset();
+    document.getElementById("expenseForm").reset();
+    resetFormDefaults();
+    showNotice("errorNotice", false);
+    showNotice("loadingNotice", false);
+    showTab("ledger");
+    renderAll();
+    renderDashboard();
+    renderDayFilter();
+    loadData();
+  }
+  function initAuth(){
+    document.getElementById("loginForm").addEventListener("submit", function(ev){
+      ev.preventDefault();
+      var btn = ev.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      showLoginError("");
+      sb.auth.signInWithPassword({
+        email: document.getElementById("loginEmail").value.trim(),
+        password: document.getElementById("loginPassword").value
+      }).then(function(res){
+        if (res.error) showLoginError(res.error.message);
+      }).catch(function(err){
+        showLoginError(String(err && err.message || err));
+      }).then(function(){
+        btn.disabled = false;
+        document.getElementById("loginPassword").value = "";
+      });
+    });
+    document.getElementById("signOutBtn").addEventListener("click", function(){
+      sb.auth.signOut({ scope:"local" }).then(function(res){
+        if (res.error) showError(res.error.message);
+      });
+    });
+    sb.auth.onAuthStateChange(function(event, session){
+      // Supabase calls must not run inside this callback, so defer them.
+      setTimeout(function(){ applySession(session); }, 0);
     });
   }
 
@@ -971,11 +1063,15 @@
   }
 
   // ---------- wiring ----------
-  function initForms(){
+  function resetFormDefaults(){
     document.getElementById("jobDate").value = todayStr();
     document.getElementById("expDate").value = todayStr();
     document.getElementById("dayFilterDate").value = todayStr();
     document.getElementById("bandGroup").innerHTML = bandGroupFragment("0-25");
+    document.getElementById("kmDriven").dataset.userEdited = "";
+  }
+  function initForms(){
+    resetFormDefaults();
 
     document.getElementById("bandGroup").addEventListener("change", updateJobPreview);
     document.getElementById("kmInTow").addEventListener("input", function(){
@@ -1049,6 +1145,8 @@
 
   function start(){
     initForms();
+    if (sb){ initAuth(); return; } // data loads once someone is signed in
+    document.getElementById("appView").hidden = false;
     loadData();
   }
 
